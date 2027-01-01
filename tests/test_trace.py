@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -49,6 +50,42 @@ class TraceRecorderTests(unittest.TestCase):
             self.assertEqual(payload["schema_version"], 1)
             self.assertEqual(payload["events"][0]["name"], "answer")
             self.assertEqual(payload["events"][0]["metadata"]["model"], "local")
+
+
+class ConcurrentTraceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_spans_keep_independent_parentage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with TraceRecorder("parallel", output_dir=directory) as trace:
+                with trace.span("root"):
+                    entered_a = asyncio.Event()
+                    entered_b = asyncio.Event()
+                    exited_a = asyncio.Event()
+
+                    async def first():
+                        with trace.span("first"):
+                            entered_a.set()
+                            await entered_b.wait()
+                            with trace.span("first-child"):
+                                pass
+                        exited_a.set()
+
+                    async def second():
+                        await entered_a.wait()
+                        with trace.span("second"):
+                            entered_b.set()
+                            await exited_a.wait()
+                            with trace.span("second-child"):
+                                pass
+
+                    await asyncio.gather(first(), second())
+            saved = load_trace(trace.path)
+            events = {event.name: event for event in saved.events}
+            self.assertEqual(events["first"].parent_id, events["root"].id)
+            self.assertEqual(events["second"].parent_id, events["root"].id)
+            self.assertEqual(events["first-child"].parent_id, events["first"].id)
+            self.assertEqual(events["second-child"].parent_id, events["second"].id)
+            self.assertCountEqual(events["root"].children, [events["first"].id, events["second"].id])
+            self.assertTrue(all(event.status == "completed" for event in saved.events))
 
 
 if __name__ == "__main__":

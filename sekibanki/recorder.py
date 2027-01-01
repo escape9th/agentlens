@@ -4,6 +4,7 @@ import json
 import time
 import traceback
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ class Span:
             self.event.status = "completed"
         self.event.finished_at = utc_now()
         self.event.duration_ms = round((time.perf_counter() - self._started) * 1000, 3)
-        self.recorder._stack.pop()
+        self.recorder._stack.set(self.recorder._stack.get()[:-1])
         return False
 
     def set_output(self, output: Any) -> None:
@@ -61,7 +62,9 @@ class TraceRecorder:
         self.id = uuid.uuid4().hex[:12]
         self.path: Path = self.output_dir / f"{self.id}.json"
         self.events: list[TraceEvent] = []
-        self._stack: list[TraceEvent] = []
+        self._stack: ContextVar[tuple[TraceEvent, ...]] = ContextVar(
+            "trace_stack", default=()
+        )
         self._started = time.perf_counter()
         self._started_at = utc_now()
         self._failed = False
@@ -72,8 +75,9 @@ class TraceRecorder:
     def __exit__(self, exc_type, exc_value, exc_traceback) -> bool:
         if exc_value is not None:
             self._failed = True
-            if self._stack:
-                event = self._stack[-1]
+            stack = self._stack.get()
+            if stack:
+                event = stack[-1]
                 event.status = "failed"
                 event.error = {
                     "type": type(exc_value).__name__,
@@ -82,7 +86,7 @@ class TraceRecorder:
                 }
                 event.finished_at = utc_now()
                 event.duration_ms = round((time.perf_counter() - event._started) * 1000, 3) if hasattr(event, "_started") else None
-                self._stack.clear()
+                self._stack.set(())
         trace = Trace(
             id=self.id,
             name=self.name,
@@ -99,7 +103,8 @@ class TraceRecorder:
         return False
 
     def span(self, name: str, *, kind: str = "span", input: Any = None, metadata: dict[str, Any] | None = None) -> Span:
-        parent = self._stack[-1] if self._stack else None
+        stack = self._stack.get()
+        parent = stack[-1] if stack else None
         event = TraceEvent(
             id=uuid.uuid4().hex[:12],
             name=name,
@@ -112,7 +117,7 @@ class TraceRecorder:
         if parent:
             parent.children.append(event.id)
         event._started = time.perf_counter()
-        self._stack.append(event)
+        self._stack.set((*stack, event))
         return Span(self, event)
 
     def log(self, name: str, *, output: Any = None, input: Any = None, kind: str = "log", metadata: dict[str, Any] | None = None) -> TraceEvent:
