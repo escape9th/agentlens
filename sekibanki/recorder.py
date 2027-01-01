@@ -4,7 +4,7 @@ import json
 import time
 import traceback
 import uuid
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +20,10 @@ def _json_safe(value: Any) -> Any:
 
 
 class Span:
-    def __init__(self, recorder: "TraceRecorder", event: TraceEvent):
+    def __init__(self, recorder: "TraceRecorder", event: TraceEvent, token: Token):
         self.recorder = recorder
         self.event = event
+        self._stack_token = token
         self._started = time.perf_counter()
 
     def __enter__(self) -> "Span":
@@ -41,7 +42,7 @@ class Span:
             self.event.status = "completed"
         self.event.finished_at = utc_now()
         self.event.duration_ms = round((time.perf_counter() - self._started) * 1000, 3)
-        self.recorder._stack.set(self.recorder._stack.get()[:-1])
+        self.recorder._stack.reset(self._stack_token)
         return False
 
     def set_output(self, output: Any) -> None:
@@ -117,8 +118,8 @@ class TraceRecorder:
         if parent:
             parent.children.append(event.id)
         event._started = time.perf_counter()
-        self._stack.set((*stack, event))
-        return Span(self, event)
+        token = self._stack.set((*stack, event))
+        return Span(self, event, token)
 
     def log(self, name: str, *, output: Any = None, input: Any = None, kind: str = "log", metadata: dict[str, Any] | None = None) -> TraceEvent:
         with self.span(name, kind=kind, input=input, metadata=metadata) as event:

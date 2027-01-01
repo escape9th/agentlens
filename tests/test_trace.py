@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from contextvars import copy_context
 from pathlib import Path
 
 from sekibanki import TraceRecorder, load_trace
@@ -39,6 +40,16 @@ class TraceRecorderTests(unittest.TestCase):
             self.assertEqual(saved.events[0].status, "failed")
             self.assertEqual(saved.events[0].error["type"], "RuntimeError")
             self.assertEqual(saved.events[0].error["message"], "provider unavailable")
+
+    def test_completed_traces_do_not_leave_context_variables_behind(self):
+        before = set(copy_context())
+        with tempfile.TemporaryDirectory() as directory:
+            for _ in range(3):
+                with TraceRecorder("short-run", output_dir=directory) as trace:
+                    with trace.span("root"):
+                        with trace.span("nested"):
+                            pass
+        self.assertEqual(set(copy_context()), before)
 
     def test_serialized_file_is_portable_json(self):
         with tempfile.TemporaryDirectory() as directory:
